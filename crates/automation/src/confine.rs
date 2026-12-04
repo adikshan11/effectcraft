@@ -906,7 +906,9 @@ fn join_as_written(base: &Path, rest: &Path) -> PathBuf {
 fn without_trailing_separator(path: &Path) -> PathBuf {
     let ends_in_separator = matches!(path.as_os_str().as_encoded_bytes().last(), Some(b'\\' | b'/'));
     match (ends_in_separator, path.parent(), path.file_name()) {
-        (true, Some(parent), Some(name)) => parent.join(name),
+        // `Path::join` onto a `\\?\` path normalizes it, which would drop a `..` and the link named before it.
+        (true, Some(parent), Some(name)) if !parent.as_os_str().is_empty() => join_as_written(parent, Path::new(name)),
+        (true, Some(_), Some(name)) => PathBuf::from(name),
         _ => path.to_path_buf(),
     }
 }
@@ -1051,6 +1053,14 @@ mod tests {
         assert!(read(&footage(&inside)).1.is_complete());
     }
 
+    /// The link tests need Windows' right to make symbolic links. Without it they fail, so that a run which could not
+    /// build the link never counts as a pass; `EFFECTCRAFT_SKIP_LINK_TESTS=1` skips them knowingly.
+    #[cfg(windows)]
+    fn no_link_fixture(why: &str) {
+        assert!(std::env::var_os("EFFECTCRAFT_SKIP_LINK_TESTS").is_some(), "not tested, {why} (turn on Developer Mode, or set EFFECTCRAFT_SKIP_LINK_TESTS=1)");
+        eprintln!("skipped: {why}");
+    }
+
     /// A path with no Windows prefix, a drive letter, and every path off Windows have no off-disk prefix to refuse.
     #[test]
     fn a_local_path_has_no_off_disk_prefix() {
@@ -1128,7 +1138,7 @@ mod tests {
         let c = Confinement::new(std::slice::from_ref(&base), &[]).unwrap();
         let link = base.join("bare");
         if std::os::windows::fs::symlink_dir(r"\\203.0.113.5", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -1150,7 +1160,7 @@ mod tests {
         for n in 1..=9 {
             let target = if n == 9 { "sub".to_string() } else { format!(r"sub\..\l{}", n + 1) };
             if std::os::windows::fs::symlink_dir(&target, folder.join(format!("l{n}"))).is_err() {
-                eprintln!("skipped: symbolic links can't be made here");
+                no_link_fixture("symbolic links can't be made here");
                 let _ = std::fs::remove_dir_all(base);
                 return;
             }
@@ -1184,7 +1194,7 @@ mod tests {
         if std::os::windows::fs::symlink_dir(r"\Device\Mup\203.0.113.5\s", &link).is_err()
             || std::fs::read_link(&link).ok().as_deref() != Some(std::path::Path::new(r"\Device\Mup\203.0.113.5\s"))
         {
-            eprintln!("skipped: this system can't make that link, or stores its text differently");
+            no_link_fixture("this system can't make that link, or stores its text differently");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -1204,7 +1214,7 @@ mod tests {
         let c = Confinement::new(std::slice::from_ref(&base), &[]).unwrap();
         let link = base.join("trimmed");
         if std::os::windows::fs::symlink_dir(r"remote.", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -1236,6 +1246,8 @@ mod tests {
             assert_eq!(without_trailing_separator(Path::new(r"C:\")), Path::new(r"C:\"));
             assert_eq!(without_trailing_separator(Path::new(r"\\?\C:\work\remote\..\a")), Path::new(r"\\?\C:\work\remote\..\a"));
             assert_eq!(without_trailing_separator(Path::new(r"\\?\C:\work\remote\")), Path::new(r"\\?\C:\work\remote"));
+            let kept = without_trailing_separator(Path::new(r"\\?\C:\work\remote\..\safe\"));
+            assert_eq!(kept.as_os_str(), r"\\?\C:\work\remote\..\safe", "the parent's `..` stays");
         }
     }
 
@@ -1249,7 +1261,7 @@ mod tests {
         let c = Confinement::new(std::slice::from_ref(&base), &[]).unwrap();
         let link = base.join("slashed");
         if std::os::windows::fs::symlink_dir(r"\\203.0.113.5\s", &link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -1283,7 +1295,7 @@ mod tests {
         let c = Confinement::new(std::slice::from_ref(&base), &[]).unwrap();
         let (remote, alias) = (base.join("remote"), base.join("alias"));
         if std::os::windows::fs::symlink_dir(r"\\203.0.113.5\s", &remote).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(base);
             return;
         }
@@ -1303,7 +1315,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let c = Confinement::new(&[], std::slice::from_ref(&dir)).unwrap();
         if std::os::windows::fs::symlink_file(r"\\203.0.113.5\s\victim.png", dir.join("frames_00001.png")).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(dir);
             return;
         }
@@ -1322,7 +1334,7 @@ mod tests {
         let c = Confinement::new(std::slice::from_ref(&dir), &[]).unwrap();
         let file_link = dir.join("leak.aep");
         if std::os::windows::fs::symlink_file(r"\\203.0.113.5\s\x.aep", &file_link).is_err() {
-            eprintln!("skipped: symbolic links can't be made here");
+            no_link_fixture("symbolic links can't be made here");
             let _ = std::fs::remove_dir_all(dir);
             return;
         }
